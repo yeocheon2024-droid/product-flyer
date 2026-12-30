@@ -302,3 +302,136 @@ export async function fetchCustomerPriceMap(customerId: string): Promise<Record<
   }
   return out;
 }
+
+// ══════════════════════════════════════════════════════════════════
+// 전단지 문자 발송 (2026-12-30) — 홍보 전단(/promo) 편집 패널
+//   받을 거래처는 직원 로그인 세션으로 읽는다 (RLS: 영업사원은 담당 거래처만).
+//   거래 통계·발송 기록은 수발주 관리자(admin.jiguorder.com) API 를 부른다 —
+//   둘 다 실패해도 문자 발송 자체는 막지 않는다.
+// ══════════════════════════════════════════════════════════════════
+
+/** 수발주 관리자 주소 — 거래 통계 조회 · 발송 기록 */
+export const ORDER_ADMIN_URL = process.env.NEXT_PUBLIC_ORDER_ADMIN_URL || 'https://admin.jiguorder.com';
+
+export interface StaffDetail {
+  userId: string;
+  role: string;
+  /** 영업사원 코드 (sales_reps.code) — 대표·매니저는 null */
+  refId: string | null;
+  label: string;
+}
+
+/** 현재 세션의 직원 정보 + 담당자 코드 — 세션이 없거나 거래처 계정이면 null */
+export async function getStaffDetail(): Promise<StaffDetail | null> {
+  if (!supabase) return null;
+  const { data: sessionData } = await supabase.auth.getSession();
+  const user = sessionData.session?.user;
+  if (!user) return null;
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role, ref_id')
+    .eq('user_id', user.id)
+    .maybeSingle();
+  const role = (profile as { role?: string } | null)?.role;
+  if (!role || !['owner', 'manager', 'sales_rep'].includes(role)) return null;
+  const refId = ((profile as { ref_id?: string | null }).ref_id || null) as string | null;
+  const label = role === 'sales_rep' && refId ? `영업사원 ${refId}` : (user.email || role);
+  return { userId: user.id, role, refId, label };
+}
+
+async function staffAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token || null;
+}
+
+export interface SmsCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+  notification_phone: string | null;
+  assigned_sales_rep_code: string | null;
+  is_active: boolean | null;
+  created_at: string | null;
+  /** 특가·안내 문자 수신거부 (수발주 관리자 거래처 편집에서 설정) */
+  deal_sms_opt_out?: boolean | null;
+}
+
+/** 문자 받을 거래처 목록 (RLS: 영업사원은 담당 거래처만). 실패하면 throw */
+export async function fetchSmsCustomers(): Promise<SmsCustomer[]> {
+  if (!supabase) return [];
+  const pageSize = 1000;
+  const all: SmsCustomer[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('customers')
+      .select('id, name, phone, notification_phone, assigned_sales_rep_code, is_active, created_at, deal_sms_opt_out')
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`거래처 목록을 불러오지 못했습니다: ${error.message}`);
+    const page = (data || []) as SmsCustomer[];
+    all.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return all;
+}
+
+export interface SalesRepLite {
+  code: string;
+  name: string;
+}
+
+/** 담당 필터용 영업사원 목록 — 실패하면 빈 배열 (필터만 코드로 표시된다) */
+export async function fetchSalesRepsLite(): Promise<SalesRepLite[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from('sales_reps').select('code, name').order('code');
+  if (error) {
+    console.error('영업사원 목록 로드 실패:', error);
+    return [];
+  }
+  return ((data || []) as { code: string; name: string | null }[]).map((r) => ({ code: String(r.code), name: r.name || String(r.code) }));
+}
+
+export interface CustomerOrderStat {
+  count: number;
+  lastOrderDate: string | null;
+}
+
+/**
+ * 거래처별 거래 통계 (앱 주문 + 합산 수기 입력 + 요일 고정 출고) — 수발주 관리자 API.
+ * 실패하면 null — 화면은 "주문 없는 곳 / 끊긴 곳" 필터만 숨긴다.
+ */
+export async function fetchCustomerOrderStats(): Promise<Map<string, CustomerOrderStat> | null> {
+  try {
+    const token = await staffAccessToken();
+    if (!token) return null;
+    const response = await fetch(`${ORDER_ADMIN_URL}/api/admin/customers/order-stats`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { stats?: Array<[string, CustomerOrderStat]> };
+    if (!Array.isArray(payload.stats)) return null;
+    return new Map(payload.stats.map(([id, s]) => [String(id), { count: Number(s?.count) || 0, lastOrderDate: s?.lastOrderDate || null }]));
+  } catch (error) {
+    console.error('거래 통계 조회 실패:', error);
+    return null;
+  }
+}
+
+/** 문자앱으로 연 묶음을 수발주 관리자 활동 로그에 남긴다 — 실패해도 조용히 넘어간다 */
+export async function logFlyerSms(input: { batchId: string; customerIds: string[]; text: string }): Promise<boolean> {
+  try {
+    const token = await staffAccessToken();
+    if (!token) return false;
+    const response = await fetch(`${ORDER_ADMIN_URL}/api/admin/flyer-sms/log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ batch_id: input.batchId, customer_ids: input.customerIds, text: input.text }),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('전단지 문자 발송 기록 실패:', error);
+    return false;
+  }
+}

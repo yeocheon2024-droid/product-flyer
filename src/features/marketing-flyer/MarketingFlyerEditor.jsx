@@ -7,6 +7,7 @@ import {
   normalizeHeroProducts,
 } from "./model.js";
 import { ProductSearchPicker } from "./ProductSearchPicker.jsx";
+import { FlyerSmsPanel } from "./FlyerSmsPanel.jsx";
 
 
 function Field({ label, children, wide = false }) {
@@ -277,6 +278,9 @@ export function MarketingFlyerEditor({ template, catalog, onChange, onRecalculat
           <Field label="뒷면 하단 안내" wide><textarea rows="3" value={template.backPage.footerNote} onChange={(event) => updateBack("footerNote", event.target.value)} /></Field>
         </div>
       </details>
+
+      {/* 전단지 문자 발송 (2026-12-30) — 전단 값은 읽기만 한다. 템플릿을 바꾸지 않으므로 onChange 를 넘기지 않는다 */}
+      <FlyerSmsPanel template={template} />
     </aside>
   );
 }
