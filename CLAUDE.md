@@ -78,3 +78,8 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 1. QR코드 스캔 가능 여부 테스트 (PNG 다운로드 후 확인)
 2. 인쇄 해상도 유지 (html2canvas scale 설정 주의)
 3. 템플릿 추가 시 최대 품목 수 명시 필요
+
+- **전단지 문자 발송** (2026-12-30, `/promo` 편집 패널 맨 아래 `#flyer-sms`): 주문 안내 문구를 거래처에 문자로. 솔라피가 아니라 **휴대폰 문자앱을 여는 방식**(`sms:` 링크, 묶음 단위) — 대표 결정.
+  `FlyerSmsPanel.jsx`(화면) + `flyerSms.js`(순수 로직, `tests/flyer-sms.test.mjs`). 직원 로그인은 `/` 의 거래처 단가용 로그인과 같은 세션.
+  거래 통계(주문 없는/끊긴 곳 필터)와 발송 기록은 수발주 관리자 API(`admin.jiguorder.com/api/admin/customers/order-stats`, `/api/admin/flyer-sms/log`)를 부르며 실패해도 발송은 된다.
+  전단 템플릿(model.js)·자동 저장·내보내기는 건드리지 않는다 — 패널은 template 을 읽기만 하고, 고친 본문은 localStorage `promo-flyer-sms-text-v1` 에 따로 둔다.
